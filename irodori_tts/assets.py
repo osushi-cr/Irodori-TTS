@@ -9,7 +9,7 @@ from typing import Any
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
-SOURCE_REPO_RE = re.compile(r"^[^/]+/[^/]+$")
+SOURCE_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class AssetManifestError(RuntimeError):
@@ -41,7 +41,10 @@ def _safe_path(root: Path, relative: str, *, asset: str) -> Path:
     candidate = Path(relative)
     if candidate.is_absolute() or ".." in candidate.parts:
         raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset)
-    resolved = (root / candidate).resolve(strict=False)
+    try:
+        resolved = (root / candidate).resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset) from exc
     if not resolved.is_relative_to(root):
         raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset)
     return resolved
@@ -60,12 +63,30 @@ def _require_directory_files(root: Path, entry: dict[str, Any], *, asset: str) -
     directory = _safe_path(root, entry["path"], asset=asset)
     if not directory.is_dir():
         raise AssetManifestError("ASSET_FILE_MISSING", entry["path"], asset=asset)
-    declared = entry.get("files")
-    if not isinstance(declared, dict) or not declared:
-        raise AssetManifestError("ASSET_MANIFEST_INVALID", f"{asset}.files", asset=asset)
+    declared = entry["files"]
+    actual = set()
+    for path in directory.rglob("*"):
+        relative = str(path.relative_to(directory))
+        if path.is_symlink():
+            try:
+                target = path.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset) from exc
+            if not target.is_relative_to(root):
+                raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset)
+            if not target.is_file():
+                raise AssetManifestError(
+                    "ASSET_MANIFEST_INVALID", f"non-regular entry in {asset}", asset=asset
+                )
+            actual.add(relative)
+        elif path.is_file():
+            actual.add(relative)
+        elif not path.is_dir():
+            raise AssetManifestError(
+                "ASSET_MANIFEST_INVALID", f"non-regular entry in {asset}", asset=asset
+            )
     for relative, expected_hash in declared.items():
         _require_file(directory, relative, expected_hash, asset=asset)
-    actual = {str(path.relative_to(directory)) for path in directory.rglob("*") if path.is_file()}
     if actual != set(declared):
         raise AssetManifestError(
             "ASSET_MANIFEST_INVALID", f"undeclared files in {asset}", asset=asset
@@ -73,21 +94,79 @@ def _require_directory_files(root: Path, entry: dict[str, Any], *, asset: str) -
     return directory
 
 
-def load_inference_assets(asset_root: str | Path) -> InferenceAssets:
-    root = Path(asset_root).resolve(strict=False)
+def _validate_provenance(entry: Any, *, asset: str) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        raise TypeError(f"{asset} must be an object")
+    source_repo = entry["source_repo"]
+    revision = entry["revision"]
+    if not isinstance(source_repo, str) or not SOURCE_REPO_RE.fullmatch(source_repo):
+        raise ValueError(f"invalid source repository for {asset}")
+    if not isinstance(revision, str) or not SHA_RE.fullmatch(revision):
+        raise ValueError(f"invalid revision for {asset}")
+    return entry
+
+
+def _validate_file_entry(entry: Any, *, asset: str) -> dict[str, Any]:
+    validated = _validate_provenance(entry, asset=asset)
+    if not isinstance(validated["path"], str) or not validated["path"]:
+        raise TypeError(f"{asset}.path must be a string")
+    expected_hash = validated["sha256"]
+    if not isinstance(expected_hash, str) or not HASH_RE.fullmatch(expected_hash):
+        raise ValueError(f"invalid hash for {asset}")
+    return validated
+
+
+def _validate_directory_entry(entry: Any, *, asset: str) -> dict[str, Any]:
+    validated = _validate_provenance(entry, asset=asset)
+    if not isinstance(validated["path"], str) or not validated["path"]:
+        raise TypeError(f"{asset}.path must be a string")
+    declared = validated["files"]
+    if not isinstance(declared, dict) or not declared:
+        raise AssetManifestError("ASSET_MANIFEST_INVALID", f"{asset}.files", asset=asset)
+    for relative, expected_hash in declared.items():
+        if (
+            not isinstance(relative, str)
+            or not relative
+            or not isinstance(expected_hash, str)
+            or not HASH_RE.fullmatch(expected_hash)
+        ):
+            raise AssetManifestError("ASSET_MANIFEST_INVALID", f"{asset}.files", asset=asset)
+    return validated
+
+
+def _load_manifest(root: Path) -> dict[str, dict[str, Any]]:
     try:
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-        if manifest["schema_version"] != 1 or not SHA_RE.fullmatch(manifest["irodori_commit"]):
+        if not isinstance(manifest, dict):
+            raise TypeError("manifest must be an object")
+        irodori_commit = manifest["irodori_commit"]
+        if (
+            manifest["schema_version"] != 1
+            or not isinstance(irodori_commit, str)
+            or not SHA_RE.fullmatch(irodori_commit)
+        ):
             raise ValueError("unsupported schema or invalid Irodori commit")
         entries = manifest["assets"]
-        for name in ("checkpoint", "text_tokenizer", "codec", "watermark"):
-            entry = entries[name]
-            if not SOURCE_REPO_RE.fullmatch(entry["source_repo"]):
-                raise ValueError(f"invalid source repository for {name}")
-            if not SHA_RE.fullmatch(entry["revision"]):
-                raise ValueError(f"invalid revision for {name}")
+        if not isinstance(entries, dict):
+            raise TypeError("assets must be an object")
+        entries["checkpoint"] = _validate_file_entry(entries["checkpoint"], asset="checkpoint")
+        entries["text_tokenizer"] = _validate_directory_entry(
+            entries["text_tokenizer"], asset="text_tokenizer"
+        )
+        entries["codec"] = _validate_file_entry(entries["codec"], asset="codec")
+        entries["watermark"] = _validate_directory_entry(entries["watermark"], asset="watermark")
+        if "caption_tokenizer" in entries:
+            entries["caption_tokenizer"] = _validate_directory_entry(
+                entries["caption_tokenizer"], asset="caption_tokenizer"
+            )
+        return entries
     except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise AssetManifestError("ASSET_MANIFEST_INVALID", str(exc)) from exc
+
+
+def load_inference_assets(asset_root: str | Path) -> InferenceAssets:
+    root = Path(asset_root).resolve(strict=False)
+    entries = _load_manifest(root)
 
     checkpoint = _require_file(
         root,

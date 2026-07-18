@@ -134,6 +134,17 @@ class LoadInferenceAssetsTests(unittest.TestCase):
         self._write_manifest(manifest)
         self._assert_error("ASSET_PATH_INVALID", "checkpoint")
 
+    def test_undeclared_broken_symlink_is_rejected(self):
+        (self.root / "tokenizer/broken.json").symlink_to(self.root / "missing-target")
+        self._assert_error("ASSET_PATH_INVALID", "text_tokenizer")
+
+    def test_undeclared_directory_symlink_outside_bundle_is_rejected(self):
+        external_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(external_directory.cleanup)
+        link = self.root / "watermark/44_1_khz/73999_iteration/external-directory"
+        link.symlink_to(external_directory.name, target_is_directory=True)
+        self._assert_error("ASSET_PATH_INVALID", "watermark")
+
     def test_missing_watermark_config_is_classified(self):
         (self.root / "watermark/44_1_khz/73999_iteration/hparams.yaml").unlink()
         self._assert_error("ASSET_FILE_MISSING", "watermark")
@@ -151,5 +162,63 @@ class LoadInferenceAssetsTests(unittest.TestCase):
     def test_invalid_source_repository_is_rejected(self):
         manifest = self._read_manifest()
         manifest["assets"]["codec"]["source_repo"] = "Aratako"
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
+    def test_source_repository_with_whitespace_is_rejected(self):
+        manifest = self._read_manifest()
+        manifest["assets"]["codec"]["source_repo"] = "Aratako/Semantic DACVAE"
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
+    def test_source_repository_with_control_character_is_rejected(self):
+        manifest = self._read_manifest()
+        manifest["assets"]["codec"]["source_repo"] = "Aratako/Semantic\tDACVAE"
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
+    def test_caption_tokenizer_source_repository_is_validated(self):
+        manifest = self._read_manifest()
+        caption = dict(manifest["assets"]["text_tokenizer"])
+        caption["source_repo"] = "invalid"
+        manifest["assets"]["caption_tokenizer"] = caption
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
+    def test_caption_tokenizer_revision_is_validated(self):
+        manifest = self._read_manifest()
+        caption = dict(manifest["assets"]["text_tokenizer"])
+        caption["revision"] = "a" * 39
+        manifest["assets"]["caption_tokenizer"] = caption
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
+    def test_missing_asset_path_is_classified_as_invalid_manifest(self):
+        manifest = self._read_manifest()
+        del manifest["assets"]["checkpoint"]["path"]
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
+    def test_wrong_asset_path_type_is_classified_as_invalid_manifest(self):
+        manifest = self._read_manifest()
+        manifest["assets"]["checkpoint"]["path"] = []
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
+    def test_wrong_hash_type_is_classified_as_invalid_manifest(self):
+        manifest = self._read_manifest()
+        manifest["assets"]["checkpoint"]["sha256"] = 42
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
+    def test_wrong_files_type_is_classified_as_invalid_manifest(self):
+        manifest = self._read_manifest()
+        manifest["assets"]["text_tokenizer"]["files"] = []
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", "text_tokenizer")
+
+    def test_wrong_caption_entry_type_is_classified_as_invalid_manifest(self):
+        manifest = self._read_manifest()
+        manifest["assets"]["caption_tokenizer"] = "invalid"
         self._write_manifest(manifest)
         self._assert_error("ASSET_MANIFEST_INVALID", None)
