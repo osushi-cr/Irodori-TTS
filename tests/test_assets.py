@@ -21,7 +21,10 @@ class LoadInferenceAssetsTests(unittest.TestCase):
             "checkpoint/model.safetensors": b"checkpoint",
             "tokenizer/tokenizer.json": b"tokenizer",
             "codec/weights.pth": b"codec",
-            "watermark/44_1_khz/73999_iteration/73999_iteration": b"watermark",
+            "watermark/44_1_khz/73999_iteration/enc_c.ckpt": b"enc",
+            "watermark/44_1_khz/73999_iteration/dec_c.ckpt": b"dec",
+            "watermark/44_1_khz/73999_iteration/dec_m_0.ckpt": b"message",
+            "watermark/44_1_khz/73999_iteration/opt.ckpt": b"optimizer",
             "watermark/44_1_khz/73999_iteration/hparams.yaml": b"config",
         }
         for relative, contents in files.items():
@@ -56,9 +59,17 @@ class LoadInferenceAssetsTests(unittest.TestCase):
                     "revision": "a1c4d021905e0dc5b24be5f68db5fc4dba410ee1",
                     "path": "watermark/44_1_khz/73999_iteration",
                     "files": {
-                        "73999_iteration": _sha256(
-                            self.root / "watermark/44_1_khz/73999_iteration/73999_iteration"
-                        ),
+                        filename: _sha256(
+                            self.root / "watermark/44_1_khz/73999_iteration" / filename
+                        )
+                        for filename in (
+                            "enc_c.ckpt",
+                            "dec_c.ckpt",
+                            "dec_m_0.ckpt",
+                            "opt.ckpt",
+                        )
+                    }
+                    | {
                         "hparams.yaml": _sha256(
                             self.root / "watermark/44_1_khz/73999_iteration/hparams.yaml"
                         ),

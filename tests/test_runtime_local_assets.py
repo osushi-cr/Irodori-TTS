@@ -29,7 +29,8 @@ class RuntimeLocalAssetsTest(unittest.TestCase):
         codec_path.write_bytes(b"codec")
         watermark_path = self.root / "watermark"
         watermark_path.mkdir()
-        (watermark_path / "73999_iteration").write_bytes(b"watermark")
+        for filename in ("enc_c.ckpt", "dec_c.ckpt", "dec_m_0.ckpt", "opt.ckpt"):
+            (watermark_path / filename).write_bytes(b"watermark")
         (watermark_path / "hparams.yaml").write_text("model: test\n", encoding="utf-8")
         self.bundle = InferenceAssets(
             root=self.root,
@@ -201,27 +202,38 @@ class RuntimeLocalAssetsTest(unittest.TestCase):
         get_model.assert_called_once_with(
             model_type="44.1k",
             device="cpu",
-            ckpt_path=str(self.bundle.watermark_path / "73999_iteration"),
+            ckpt_path=str(self.bundle.watermark_path),
             config_path=str(self.bundle.watermark_path / "hparams.yaml"),
         )
 
-    def test_watermarker_missing_config_fails_closed(self) -> None:
-        (self.bundle.watermark_path / "hparams.yaml").unlink()
-        get_model = MagicMock()
-        silentcipher = types.SimpleNamespace(get_model=get_model)
-
-        with (
-            patch.dict(sys.modules, {"silentcipher": silentcipher}),
-            self.assertRaises(AssetManifestError) as raised,
+    def test_watermarker_missing_required_component_fails_closed(self) -> None:
+        for filename in (
+            "enc_c.ckpt",
+            "dec_c.ckpt",
+            "dec_m_0.ckpt",
+            "opt.ckpt",
+            "hparams.yaml",
         ):
-            SilentCipherWatermarker(
-                device="cpu",
-                watermark_path=self.bundle.watermark_path,
-            )
+            with self.subTest(filename=filename):
+                missing = self.bundle.watermark_path / filename
+                contents = missing.read_bytes()
+                missing.unlink()
+                get_model = MagicMock()
+                silentcipher = types.SimpleNamespace(get_model=get_model)
 
-        self.assertEqual(raised.exception.code, "WATERMARK_ASSET_INVALID")
-        self.assertEqual(raised.exception.asset, "watermark")
-        get_model.assert_not_called()
+                with (
+                    patch.dict(sys.modules, {"silentcipher": silentcipher}),
+                    self.assertRaises(AssetManifestError) as raised,
+                ):
+                    SilentCipherWatermarker(
+                        device="cpu",
+                        watermark_path=self.bundle.watermark_path,
+                    )
+
+                self.assertEqual(raised.exception.code, "WATERMARK_ASSET_INVALID")
+                self.assertEqual(raised.exception.asset, "watermark")
+                get_model.assert_not_called()
+                missing.write_bytes(contents)
 
     def test_from_key_uses_only_local_loaders(self) -> None:
         model_config = {

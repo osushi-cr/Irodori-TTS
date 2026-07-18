@@ -41,13 +41,19 @@ class SilentCipherWatermarker:
 
     @staticmethod
     def _load_backend(*, device: str, model_type: str, watermark_path: Path):
-        checkpoint_path = watermark_path / "73999_iteration"
+        checkpoint_path = watermark_path
         config_path = watermark_path / "hparams.yaml"
         try:
-            if not checkpoint_path.is_file():
-                raise FileNotFoundError(checkpoint_path)
-            if not config_path.is_file():
-                raise FileNotFoundError(config_path)
+            required_files = (
+                watermark_path / "enc_c.ckpt",
+                watermark_path / "dec_c.ckpt",
+                watermark_path / "dec_m_0.ckpt",
+                watermark_path / "opt.ckpt",
+                config_path,
+            )
+            for required_file in required_files:
+                if not required_file.is_file():
+                    raise FileNotFoundError(required_file)
             import silentcipher
 
             model = silentcipher.get_model(
