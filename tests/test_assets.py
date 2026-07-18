@@ -105,6 +105,18 @@ class LoadInferenceAssetsTests(unittest.TestCase):
         self._write_manifest(manifest)
         self._assert_error("ASSET_MANIFEST_INVALID", None)
 
+    def test_boolean_schema_version_is_rejected(self):
+        manifest = self._read_manifest()
+        manifest["schema_version"] = True
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
+    def test_float_schema_version_is_rejected(self):
+        manifest = self._read_manifest()
+        manifest["schema_version"] = 1.0
+        self._write_manifest(manifest)
+        self._assert_error("ASSET_MANIFEST_INVALID", None)
+
     def test_missing_checkpoint_is_classified(self):
         (self.root / "checkpoint/model.safetensors").unlink()
         self._assert_error("ASSET_FILE_MISSING", "checkpoint")
@@ -133,6 +145,19 @@ class LoadInferenceAssetsTests(unittest.TestCase):
         manifest["assets"]["checkpoint"]["path"] = "checkpoint/external.safetensors"
         self._write_manifest(manifest)
         self._assert_error("ASSET_PATH_INVALID", "checkpoint")
+
+    def test_declared_dangling_checkpoint_symlink_is_rejected(self):
+        checkpoint = self.root / "checkpoint/model.safetensors"
+        checkpoint.unlink()
+        checkpoint.symlink_to(self.root / "missing-checkpoint")
+        self._assert_error("ASSET_PATH_INVALID", "checkpoint")
+
+    def test_declared_dangling_tokenizer_directory_symlink_is_rejected(self):
+        tokenizer = self.root / "tokenizer"
+        (tokenizer / "tokenizer.json").unlink()
+        tokenizer.rmdir()
+        tokenizer.symlink_to(self.root / "missing-tokenizer", target_is_directory=True)
+        self._assert_error("ASSET_PATH_INVALID", "text_tokenizer")
 
     def test_undeclared_broken_symlink_is_rejected(self):
         (self.root / "tokenizer/broken.json").symlink_to(self.root / "missing-target")

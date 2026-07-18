@@ -41,8 +41,9 @@ def _safe_path(root: Path, relative: str, *, asset: str) -> Path:
     candidate = Path(relative)
     if candidate.is_absolute() or ".." in candidate.parts:
         raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset)
+    unresolved = root / candidate
     try:
-        resolved = (root / candidate).resolve(strict=False)
+        resolved = unresolved.resolve(strict=unresolved.is_symlink())
     except (OSError, RuntimeError) as exc:
         raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset) from exc
     if not resolved.is_relative_to(root):
@@ -140,8 +141,10 @@ def _load_manifest(root: Path) -> dict[str, dict[str, Any]]:
         if not isinstance(manifest, dict):
             raise TypeError("manifest must be an object")
         irodori_commit = manifest["irodori_commit"]
+        schema_version = manifest["schema_version"]
         if (
-            manifest["schema_version"] != 1
+            type(schema_version) is not int
+            or schema_version != 1
             or not isinstance(irodori_commit, str)
             or not SHA_RE.fullmatch(irodori_commit)
         ):
