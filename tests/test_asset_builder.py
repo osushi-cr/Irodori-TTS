@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import yaml
+
 from irodori_tts.asset_builder import build_asset_bundle
 from irodori_tts.assets import AssetManifestError, load_inference_assets
 
@@ -59,6 +61,22 @@ class BuildAssetBundleTests(unittest.TestCase):
         self.assertEqual(filename, expected_filename)
         return str(result)
 
+    def test_lock_pins_checkpoint_compatible_text_tokenizer(self):
+        lock = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
+        model_config = yaml.safe_load(
+            (LOCK_PATH.parent / "train_500m_v3_phase2_duration.yaml").read_text(encoding="utf-8")
+        )["model"]
+
+        self.assertEqual(
+            lock["text_tokenizer"],
+            {
+                "source_repo": "llm-jp/llm-jp-3-150m",
+                "revision": "b112feef602fff752e4dac4c30af6a2c2fa41c7a",
+            },
+        )
+        self.assertEqual(lock["text_tokenizer"]["source_repo"], model_config["text_tokenizer_repo"])
+        self.assertEqual(model_config["text_vocab_size"], 99574)
+
     @patch("irodori_tts.asset_builder.AutoTokenizer.from_pretrained")
     @patch("irodori_tts.asset_builder.snapshot_download")
     @patch("irodori_tts.asset_builder.hf_hub_download")
@@ -90,8 +108,8 @@ class BuildAssetBundleTests(unittest.TestCase):
         self.assertEqual(manifest_path, output / "manifest.json")
         self.assertEqual(load_inference_assets(output).codec_path, output / "codec/weights.pth")
         mock_tokenizer.assert_called_once_with(
-            "sbintuitions/sarashina2.2-0.5b",
-            revision="5fb086c49f49824cfc93f09cc4ed5cd5917bef3d",
+            "llm-jp/llm-jp-3-150m",
+            revision="b112feef602fff752e4dac4c30af6a2c2fa41c7a",
             trust_remote_code=True,
         )
         tokenizer.save_pretrained.assert_called_once_with(output / "tokenizer")
