@@ -152,6 +152,15 @@ class LoadInferenceAssetsTests(unittest.TestCase):
         checkpoint.symlink_to(self.root / "missing-checkpoint")
         self._assert_error("ASSET_PATH_INVALID", "checkpoint")
 
+    def test_declared_path_with_dangling_parent_symlink_is_rejected(self):
+        checkpoint_directory = self.root / "checkpoint"
+        (checkpoint_directory / "model.safetensors").unlink()
+        checkpoint_directory.rmdir()
+        checkpoint_directory.symlink_to(
+            self.root / "missing-checkpoint-directory", target_is_directory=True
+        )
+        self._assert_error("ASSET_PATH_INVALID", "checkpoint")
+
     def test_declared_dangling_tokenizer_directory_symlink_is_rejected(self):
         tokenizer = self.root / "tokenizer"
         (tokenizer / "tokenizer.json").unlink()

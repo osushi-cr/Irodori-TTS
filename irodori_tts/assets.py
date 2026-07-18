@@ -41,9 +41,17 @@ def _safe_path(root: Path, relative: str, *, asset: str) -> Path:
     candidate = Path(relative)
     if candidate.is_absolute() or ".." in candidate.parts:
         raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset)
-    unresolved = root / candidate
+    unresolved = root
     try:
-        resolved = unresolved.resolve(strict=unresolved.is_symlink())
+        for part in candidate.parts:
+            unresolved /= part
+            if unresolved.is_symlink():
+                target = unresolved.resolve(strict=True)
+                if not target.is_relative_to(root):
+                    raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset)
+        resolved = (root / candidate).resolve(strict=False)
+    except AssetManifestError:
+        raise
     except (OSError, RuntimeError) as exc:
         raise AssetManifestError("ASSET_PATH_INVALID", relative, asset=asset) from exc
     if not resolved.is_relative_to(root):
