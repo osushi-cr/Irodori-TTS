@@ -124,6 +124,8 @@ def build_asset_bundle(
         raise _invalid("invalid Irodori commit")
 
     output = Path(output_dir)
+    if output.is_symlink():
+        raise _invalid(f"output directory must not be a symlink: {output}")
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise _invalid(f"output directory is not empty: {output}")
 
@@ -208,8 +210,11 @@ def build_asset_bundle(
         manifest_path = _write_manifest_atomically(output, manifest)
         load_inference_assets(output)
         return manifest_path
-    except Exception:
-        shutil.rmtree(output, ignore_errors=True)
+    except BaseException:
+        if output.is_symlink():
+            output.unlink()
+        elif output.exists():
+            shutil.rmtree(output)
         raise
 
 

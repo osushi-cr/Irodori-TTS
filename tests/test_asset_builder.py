@@ -30,6 +30,13 @@ class BuildAssetBundleTests(unittest.TestCase):
         source.mkdir(parents=True)
         (source / "73999_iteration").write_bytes(b"watermark")
         (source / "hparams.yaml").write_bytes(b"config")
+        linked_file_target = self.downloads / "linked-file-target"
+        linked_file_target.write_bytes(b"must not be copied")
+        (source / "linked-file").symlink_to(linked_file_target)
+        linked_directory_target = self.downloads / "linked-directory-target"
+        linked_directory_target.mkdir()
+        (linked_directory_target / "nested.txt").write_bytes(b"must not be copied")
+        (source / "linked-directory").symlink_to(linked_directory_target, target_is_directory=True)
         ignored = Path(local_dir) / "not-requested.txt"
         ignored.write_bytes(b"ignored")
         return str(local_dir)
@@ -91,6 +98,9 @@ class BuildAssetBundleTests(unittest.TestCase):
         self.assertFalse((output / ".cache").exists())
         self.assertFalse((output / "tokenizer/.cache").exists())
         self.assertFalse((output / "watermark/not-requested.txt").exists())
+        watermark = output / "watermark/44_1_khz/73999_iteration"
+        self.assertFalse((watermark / "linked-file").exists())
+        self.assertFalse((watermark / "linked-directory").exists())
 
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         declared = {
@@ -130,6 +140,87 @@ class BuildAssetBundleTests(unittest.TestCase):
         mock_download.assert_not_called()
         mock_snapshot.assert_not_called()
         mock_tokenizer.assert_not_called()
+
+    @patch("irodori_tts.asset_builder.AutoTokenizer.from_pretrained")
+    @patch("irodori_tts.asset_builder.snapshot_download")
+    @patch("irodori_tts.asset_builder.hf_hub_download")
+    def test_symlinked_output_is_rejected_before_downloads(
+        self, mock_download, mock_snapshot, mock_tokenizer
+    ):
+        target = self.root / "target"
+        target.mkdir()
+        output = self.root / "bundle"
+        output.symlink_to(target, target_is_directory=True)
+
+        with self.assertRaisesRegex(AssetManifestError, "ASSET_MANIFEST_INVALID"):
+            build_asset_bundle(
+                lock_path=LOCK_PATH,
+                output_dir=output,
+                irodori_commit=IRODORI_COMMIT,
+            )
+
+        self.assertTrue(output.is_symlink())
+        self.assertEqual(list(target.iterdir()), [])
+        mock_download.assert_not_called()
+        mock_snapshot.assert_not_called()
+        mock_tokenizer.assert_not_called()
+
+    @patch("irodori_tts.asset_builder.AutoTokenizer.from_pretrained")
+    @patch("irodori_tts.asset_builder.snapshot_download")
+    @patch("irodori_tts.asset_builder.hf_hub_download")
+    def test_keyboard_interrupt_removes_incomplete_output(
+        self, mock_download, mock_snapshot, mock_tokenizer
+    ):
+        mock_download.side_effect = KeyboardInterrupt()
+        output = self.root / "bundle"
+
+        with self.assertRaises(KeyboardInterrupt):
+            build_asset_bundle(
+                lock_path=LOCK_PATH,
+                output_dir=output,
+                irodori_commit=IRODORI_COMMIT,
+            )
+
+        self.assertFalse(output.exists())
+        mock_snapshot.assert_not_called()
+        mock_tokenizer.assert_not_called()
+
+    @patch("irodori_tts.asset_builder.load_inference_assets")
+    @patch("irodori_tts.asset_builder.AutoTokenizer.from_pretrained")
+    @patch("irodori_tts.asset_builder.snapshot_download")
+    @patch("irodori_tts.asset_builder.hf_hub_download")
+    def test_failed_post_write_verification_removes_published_output(
+        self, mock_download, mock_snapshot, mock_tokenizer, mock_load
+    ):
+        mock_download.side_effect = self._hf_hub_download
+        mock_snapshot.side_effect = self._snapshot_download
+        tokenizer = Mock()
+
+        def save_tokenizer(output):
+            output = Path(output)
+            output.mkdir(parents=True)
+            (output / "tokenizer.json").write_bytes(b"tokenizer")
+
+        tokenizer.save_pretrained.side_effect = save_tokenizer
+        mock_tokenizer.return_value = tokenizer
+        output = self.root / "bundle"
+
+        def fail_verification(asset_root):
+            self.assertEqual(asset_root, output)
+            self.assertTrue((output / "manifest.json").is_file())
+            raise AssetManifestError("ASSET_HASH_MISMATCH", "verification failed")
+
+        mock_load.side_effect = fail_verification
+
+        with self.assertRaisesRegex(AssetManifestError, "ASSET_HASH_MISMATCH"):
+            build_asset_bundle(
+                lock_path=LOCK_PATH,
+                output_dir=output,
+                irodori_commit=IRODORI_COMMIT,
+            )
+
+        mock_load.assert_called_once_with(output)
+        self.assertFalse(output.exists())
 
     @patch("irodori_tts.asset_builder.AutoTokenizer.from_pretrained")
     @patch("irodori_tts.asset_builder.snapshot_download")
