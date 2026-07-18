@@ -6,7 +6,6 @@ from pathlib import Path
 
 import torch
 import torchaudio
-from huggingface_hub import hf_hub_download
 
 _CODEC_DEFAULT = object()
 
@@ -48,7 +47,7 @@ class DACVAECodec:
     @classmethod
     def load(
         cls,
-        repo_id: str = "Aratako/Semantic-DACVAE-Japanese-32dim",
+        codec_path: str | Path,
         device: str = "cuda",
         dtype: torch.dtype | None = None,
         deterministic_encode: bool = True,
@@ -64,18 +63,11 @@ class DACVAECodec:
                 sys.path.insert(0, str(local_repo))
             from dacvae import DACVAE
 
-        location = str(repo_id).strip()
-        if location.startswith("hf://"):
-            location = location[len("hf://") :]
-        if not Path(location).exists() and "/" in location and not location.endswith(".pth"):
-            try:
-                location = hf_hub_download(repo_id=location, filename="weights.pth")
-                print(f"[codec] dacvae: hf://{repo_id} -> {location}", flush=True)
-            except Exception:
-                # Let DACVAE.load surface a clearer error if this is not a valid path/repo.
-                pass
+        path = Path(codec_path)
+        if not path.is_file():
+            raise ValueError(f"codec must be an existing local file path: {path}")
 
-        model = DACVAE.load(location).eval().to(device)
+        model = DACVAE.load(str(path)).eval().to(device)
         if dtype is not None:
             model = model.to(dtype=dtype)
 

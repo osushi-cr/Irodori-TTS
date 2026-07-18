@@ -18,6 +18,7 @@ import torchaudio
 from safetensors import safe_open
 from safetensors.torch import load_file as load_safetensors_file
 
+from .assets import AssetManifestError
 from .codec import DACVAECodec, patchify_latent, unpatchify_latent
 from .config import ModelConfig
 from .duration import build_duration_features
@@ -67,7 +68,9 @@ def resolve_runtime_device(device: str | torch.device) -> torch.device:
         if not _is_xpu_available():
             raise ValueError("XPU device requested but torch.xpu.is_available() is False.")
         return torch.device("xpu")
-    raise ValueError(f"Unsupported inference device={resolved!s}. Expected one of: cpu, cuda, mps, xpu.")
+    raise ValueError(
+        f"Unsupported inference device={resolved!s}. Expected one of: cpu, cuda, mps, xpu."
+    )
 
 
 def list_available_runtime_devices() -> list[str]:
@@ -178,9 +181,12 @@ def find_flattening_point(
 
 @dataclass(frozen=True)
 class RuntimeKey:
-    checkpoint: str
+    checkpoint_path: str
+    text_tokenizer_path: str
+    codec_path: str
+    watermark_path: str
     model_device: str
-    codec_repo: str = "Aratako/Semantic-DACVAE-Japanese-32dim"
+    caption_tokenizer_path: str | None = None
     model_precision: str = "fp32"
     codec_device: str = "cpu"
     codec_precision: str = "fp32"
@@ -188,6 +194,35 @@ class RuntimeKey:
     codec_deterministic_decode: bool = True
     compile_model: bool = False
     compile_dynamic: bool = False
+
+    def __post_init__(self) -> None:
+        self._require_file(self.checkpoint_path, asset="checkpoint")
+        self._require_directory(self.text_tokenizer_path, asset="text tokenizer")
+        self._require_file(self.codec_path, asset="codec")
+        self._require_directory(self.watermark_path, asset="watermark")
+        if self.caption_tokenizer_path is not None:
+            self._require_directory(self.caption_tokenizer_path, asset="caption tokenizer")
+
+    @staticmethod
+    def _looks_like_repository_id(value: str) -> bool:
+        path = Path(value)
+        return not path.exists() and len(path.parts) == 2
+
+    @classmethod
+    def _require_file(cls, value: str, *, asset: str) -> None:
+        path = Path(value)
+        if cls._looks_like_repository_id(value):
+            raise ValueError(f"{asset} must be an existing local file path: {value}")
+        if not path.is_file():
+            raise ValueError(f"{asset} must be an existing local file path: {value}")
+
+    @classmethod
+    def _require_directory(cls, value: str, *, asset: str) -> None:
+        path = Path(value)
+        if cls._looks_like_repository_id(value):
+            raise ValueError(f"{asset} must be an existing local directory path: {value}")
+        if not path.is_dir():
+            raise ValueError(f"{asset} must be an existing local directory path: {value}")
 
 
 @dataclass
@@ -483,7 +518,10 @@ class InferenceRuntime:
         self.codec = codec
         self.default_text_max_len = default_text_max_len
         self.default_caption_max_len = default_caption_max_len
-        self.watermarker = SilentCipherWatermarker(device=str(self.codec_device))
+        self.watermarker = SilentCipherWatermarker(
+            device=str(key.codec_device),
+            watermark_path=Path(key.watermark_path),
+        )
         self._infer_lock = threading.Lock()
         self._model_dtype = next(self.model.parameters()).dtype
         self._lora_adapter_names: dict[str, str] = {}
@@ -502,41 +540,51 @@ class InferenceRuntime:
         )
 
         model_state, model_cfg_dict, train_cfg = _load_checkpoint_for_inference(
-            Path(key.checkpoint)
+            Path(key.checkpoint_path)
         )
         model_cfg = ModelConfig(**model_cfg_dict)
 
-        model = TextToLatentRFDiT(model_cfg).to(model_device)
-        model.load_state_dict(model_state)
-        model = _move_inference_module(model, device=model_device, dtype=model_dtype)
-        model.eval()
-        model = _maybe_compile_inference_model(
-            model,
-            enabled=bool(key.compile_model),
-            dynamic=bool(key.compile_dynamic),
-        )
-
-        tokenizer = PretrainedTextTokenizer.from_pretrained(
-            repo_id=model_cfg.text_tokenizer_repo,
-            add_bos=bool(model_cfg.text_add_bos),
-            local_files_only=False,
-        )
+        try:
+            tokenizer = PretrainedTextTokenizer.from_pretrained(
+                Path(key.text_tokenizer_path),
+                add_bos=bool(model_cfg.text_add_bos),
+                local_files_only=True,
+            )
+        except Exception as exc:
+            raise AssetManifestError(
+                "TOKENIZER_LOAD_FAILED", str(exc), asset="text_tokenizer"
+            ) from exc
         if tokenizer.vocab_size != model_cfg.text_vocab_size:
-            raise ValueError(
+            raise AssetManifestError(
+                "TOKENIZER_VOCAB_MISMATCH",
                 f"text_vocab_size mismatch: checkpoint text_vocab_size={model_cfg.text_vocab_size} but tokenizer "
-                f"({model_cfg.text_tokenizer_repo}) vocab_size={tokenizer.vocab_size}."
+                f"({key.text_tokenizer_path}) vocab_size={tokenizer.vocab_size}.",
+                asset="text_tokenizer",
             )
         caption_tokenizer = None
         if model_cfg.use_caption_condition:
-            caption_tokenizer = PretrainedTextTokenizer.from_pretrained(
-                repo_id=model_cfg.caption_tokenizer_repo_resolved,
-                add_bos=model_cfg.caption_add_bos_resolved,
-                local_files_only=False,
-            )
+            if key.caption_tokenizer_path is None:
+                raise AssetManifestError(
+                    "TOKENIZER_LOAD_FAILED",
+                    "caption tokenizer path is required by this checkpoint",
+                    asset="caption_tokenizer",
+                )
+            try:
+                caption_tokenizer = PretrainedTextTokenizer.from_pretrained(
+                    Path(key.caption_tokenizer_path),
+                    add_bos=model_cfg.caption_add_bos_resolved,
+                    local_files_only=True,
+                )
+            except Exception as exc:
+                raise AssetManifestError(
+                    "TOKENIZER_LOAD_FAILED", str(exc), asset="caption_tokenizer"
+                ) from exc
             if caption_tokenizer.vocab_size != model_cfg.caption_vocab_size_resolved:
-                raise ValueError(
+                raise AssetManifestError(
+                    "TOKENIZER_VOCAB_MISMATCH",
                     f"caption_vocab_size mismatch: checkpoint caption_vocab_size={model_cfg.caption_vocab_size_resolved} but tokenizer ({model_cfg.caption_tokenizer_repo_resolved}) "
-                    f"vocab_size={caption_tokenizer.vocab_size}."
+                    f"vocab_size={caption_tokenizer.vocab_size}.",
+                    asset="caption_tokenizer",
                 )
 
         default_text_max_len = 256
@@ -552,17 +600,29 @@ class InferenceRuntime:
                 default_caption_max_len = default_text_max_len
 
         codec = DACVAECodec.load(
-            repo_id=key.codec_repo,
+            Path(key.codec_path),
             device=str(codec_device),
             dtype=codec_dtype,
             deterministic_encode=bool(key.codec_deterministic_encode),
             deterministic_decode=bool(key.codec_deterministic_decode),
         )
         if model_cfg.latent_dim != codec.latent_dim:
-            raise ValueError(
+            raise AssetManifestError(
+                "CODEC_DIMENSION_MISMATCH",
                 f"Latent dimension mismatch: checkpoint latent_dim={model_cfg.latent_dim} but codec latent_dim={codec.latent_dim}. "
-                "Use a compatible codec/checkpoint pair."
+                "Use a compatible codec/checkpoint pair.",
+                asset="codec",
             )
+
+        model = TextToLatentRFDiT(model_cfg)
+        model.load_state_dict(model_state)
+        model = _move_inference_module(model, device=model_device, dtype=model_dtype)
+        model.eval()
+        model = _maybe_compile_inference_model(
+            model,
+            enabled=bool(key.compile_model),
+            dynamic=bool(key.compile_dynamic),
+        )
 
         return cls(
             key=key,

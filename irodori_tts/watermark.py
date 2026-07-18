@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import logging
 from collections.abc import Iterable
+from pathlib import Path
 
 import torch
 
-logger = logging.getLogger(__name__)
+from .assets import AssetManifestError
 
 IRODORI_WATERMARK_PAYLOAD = (73, 82, 68, 84, 83)  # "IRDTS"
 
@@ -26,32 +26,47 @@ def _match_original_rank(audio: torch.Tensor, *, reference: torch.Tensor) -> tor
 
 
 class SilentCipherWatermarker:
-    def __init__(self, *, device: str, model_type: str = "44.1k") -> None:
-        self.model = self._load_backend(device=device, model_type=model_type)
+    def __init__(
+        self,
+        *,
+        device: str,
+        watermark_path: Path,
+        model_type: str = "44.1k",
+    ) -> None:
+        self.model = self._load_backend(
+            device=device,
+            model_type=model_type,
+            watermark_path=watermark_path,
+        )
 
     @staticmethod
-    def _load_backend(*, device: str, model_type: str):
+    def _load_backend(*, device: str, model_type: str, watermark_path: Path):
+        checkpoint_path = watermark_path / "73999_iteration"
+        config_path = watermark_path / "hparams.yaml"
         try:
+            if not checkpoint_path.is_file():
+                raise FileNotFoundError(checkpoint_path)
+            if not config_path.is_file():
+                raise FileNotFoundError(config_path)
             import silentcipher
-        except ImportError:
-            logger.warning(
-                "SilentCipher package is unavailable; generated audio will not be watermarked."
-            )
-            return None
 
-        try:
-            return silentcipher.get_model(model_type=model_type, device=device)
-        except Exception as exc:
-            logger.warning(
-                "SilentCipher model could not be loaded (%s); generated audio will not be "
-                "watermarked.",
-                exc,
+            model = silentcipher.get_model(
+                model_type=model_type,
+                device=device,
+                ckpt_path=str(checkpoint_path),
+                config_path=str(config_path),
             )
-            return None
+            if model is None:
+                raise RuntimeError("SilentCipher returned no model")
+            return model
+        except Exception as exc:
+            raise AssetManifestError(
+                "WATERMARK_ASSET_INVALID", str(exc), asset="watermark"
+            ) from exc
 
     @property
     def ready(self) -> bool:
-        return self.model is not None
+        return True
 
     def encode_one(
         self,
@@ -60,9 +75,6 @@ class SilentCipherWatermarker:
         sample_rate: int,
         payload: Iterable[int] = IRODORI_WATERMARK_PAYLOAD,
     ) -> torch.Tensor:
-        if self.model is None:
-            return audio
-
         vector = _as_single_channel_vector(audio)
         if vector is None:
             return audio
@@ -77,6 +89,4 @@ class SilentCipherWatermarker:
         return _match_original_rank(encoded_audio, reference=audio)
 
     def encode_batch(self, audios: list[torch.Tensor], *, sample_rate: int) -> list[torch.Tensor]:
-        if self.model is None:
-            return audios
         return [self.encode_one(audio, sample_rate=sample_rate) for audio in audios]

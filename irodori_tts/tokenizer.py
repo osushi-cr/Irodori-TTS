@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+from pathlib import Path
 
 import torch
 
@@ -74,10 +75,15 @@ class PretrainedTextTokenizer:
     @classmethod
     def from_pretrained(
         cls,
-        repo_id: str,
+        tokenizer_path: str | Path,
         add_bos: bool = True,
-        local_files_only: bool = False,
+        local_files_only: bool = True,
     ) -> "PretrainedTextTokenizer":
+        path = Path(tokenizer_path)
+        if not path.is_dir():
+            raise ValueError(f"tokenizer must be an existing local directory path: {path}")
+        if not local_files_only:
+            raise ValueError("pretrained tokenizer loading requires local_files_only=True")
         try:
             from transformers import AutoTokenizer
         except ImportError as exc:
@@ -87,7 +93,7 @@ class PretrainedTextTokenizer:
             ) from exc
 
         tokenizer = AutoTokenizer.from_pretrained(
-            repo_id,
+            str(path),
             use_fast=True,
             trust_remote_code=False,
             local_files_only=local_files_only,
