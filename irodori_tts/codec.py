@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,28 +47,17 @@ class DACVAECodec:
     def load(
         cls,
         codec_path: str | Path,
-        device: str = "cuda",
-        dtype: torch.dtype | None = None,
         deterministic_encode: bool = True,
         deterministic_decode: bool = True,
         normalize_db: float | None = -16.0,
     ) -> DACVAECodec:
-        # Prefer installed package; fallback to local clone at ../dacvae.
-        try:
-            from dacvae import DACVAE
-        except ImportError:
-            local_repo = Path(__file__).resolve().parents[2] / "dacvae"
-            if local_repo.exists():
-                sys.path.insert(0, str(local_repo))
-            from dacvae import DACVAE
-
         path = Path(codec_path)
         if not path.is_file():
             raise ValueError(f"codec must be an existing local file path: {path}")
 
-        model = DACVAE.load(str(path)).eval().to(device)
-        if dtype is not None:
-            model = model.to(dtype=dtype)
+        from dacvae import DACVAE
+
+        model = DACVAE.load(str(path)).eval().to("cpu")
 
         decoder = getattr(model, "decoder", None)
         if decoder is not None and hasattr(decoder, "alpha"):
@@ -87,24 +75,29 @@ class DACVAECodec:
 
                 decoder.watermark = _watermark_passthrough
 
-        if deterministic_decode:
-            cls._configure_deterministic_decode(model=model, device=device)
-
         model_dtype = next(model.parameters()).dtype
-        # Infer latent dimension by encoding a tiny random signal.
-        dummy = torch.zeros(1, 1, 2048, device=device, dtype=model_dtype)
+        # Inspect compatibility on CPU before any requested execution-device allocation.
+        dummy = torch.zeros(1, 1, 2048, device="cpu", dtype=model_dtype)
         with torch.inference_mode():
             z = model.encode(dummy)  # (B, D, T)
         return cls(
             model=model,
             sample_rate=int(model.sample_rate),
             latent_dim=int(z.shape[1]),
-            device=torch.device(device),
+            device=torch.device("cpu"),
             dtype=model_dtype,
             deterministic_encode=bool(deterministic_encode),
             deterministic_decode=bool(deterministic_decode),
             normalize_db=None if normalize_db is None else float(normalize_db),
         )
+
+    def move_to(self, *, device: str | torch.device, dtype: torch.dtype) -> None:
+        resolved_device = torch.device(device)
+        self.model = self.model.to(device=resolved_device, dtype=dtype)
+        if self.deterministic_decode:
+            self._configure_deterministic_decode(model=self.model, device=resolved_device)
+        self.device = resolved_device
+        self.dtype = next(self.model.parameters()).dtype
 
     @staticmethod
     def _configure_deterministic_decode(model: torch.nn.Module, device: str | torch.device) -> None:

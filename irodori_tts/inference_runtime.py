@@ -582,7 +582,7 @@ class InferenceRuntime:
             if caption_tokenizer.vocab_size != model_cfg.caption_vocab_size_resolved:
                 raise AssetManifestError(
                     "TOKENIZER_VOCAB_MISMATCH",
-                    f"caption_vocab_size mismatch: checkpoint caption_vocab_size={model_cfg.caption_vocab_size_resolved} but tokenizer ({model_cfg.caption_tokenizer_repo_resolved}) "
+                    f"caption_vocab_size mismatch: checkpoint caption_vocab_size={model_cfg.caption_vocab_size_resolved} but tokenizer ({key.caption_tokenizer_path}) "
                     f"vocab_size={caption_tokenizer.vocab_size}.",
                     asset="caption_tokenizer",
                 )
@@ -601,8 +601,6 @@ class InferenceRuntime:
 
         codec = DACVAECodec.load(
             Path(key.codec_path),
-            device=str(codec_device),
-            dtype=codec_dtype,
             deterministic_encode=bool(key.codec_deterministic_encode),
             deterministic_decode=bool(key.codec_deterministic_decode),
         )
@@ -613,6 +611,7 @@ class InferenceRuntime:
                 "Use a compatible codec/checkpoint pair.",
                 asset="codec",
             )
+        codec.move_to(device=codec_device, dtype=codec_dtype)
 
         model = TextToLatentRFDiT(model_cfg)
         model.load_state_dict(model_state)

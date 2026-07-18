@@ -8,7 +8,10 @@ from dataclasses import fields
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import torch
+
 from irodori_tts.assets import AssetManifestError, InferenceAssets
+from irodori_tts.codec import DACVAECodec
 from irodori_tts.inference_runtime import InferenceRuntime, RuntimeKey
 from irodori_tts.watermark import SilentCipherWatermarker
 
@@ -179,6 +182,98 @@ class RuntimeLocalAssetsTest(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, "TOKENIZER_VOCAB_MISMATCH")
         model_constructor.assert_not_called()
+
+    def test_codec_mismatch_is_detected_before_requested_device_or_model_move(self) -> None:
+        model_config = {
+            "text_vocab_size": 10,
+            "text_tokenizer_repo": "ignored/text",
+            "latent_dim": 4,
+            "use_caption_condition": False,
+        }
+        tokenizer = MagicMock(vocab_size=10)
+        codec = MagicMock(latent_dim=5)
+
+        with (
+            patch(
+                "irodori_tts.inference_runtime.resolve_runtime_device",
+                side_effect=lambda value: torch.device(value),
+            ),
+            patch(
+                "irodori_tts.inference_runtime._load_checkpoint_for_inference",
+                return_value=({}, model_config, None),
+            ),
+            patch(
+                "irodori_tts.inference_runtime.PretrainedTextTokenizer.from_pretrained",
+                return_value=tokenizer,
+            ),
+            patch(
+                "irodori_tts.inference_runtime.DACVAECodec.load", return_value=codec
+            ) as load_codec,
+            patch("irodori_tts.inference_runtime.TextToLatentRFDiT") as model_constructor,
+            patch("irodori_tts.inference_runtime._move_inference_module") as move_model,
+            self.assertRaises(AssetManifestError) as raised,
+        ):
+            InferenceRuntime.from_key(self._runtime_key(codec_device="cuda"))
+
+        self.assertEqual(raised.exception.code, "CODEC_DIMENSION_MISMATCH")
+        self.assertNotIn("device", load_codec.call_args.kwargs)
+        self.assertNotIn("dtype", load_codec.call_args.kwargs)
+        codec.move_to.assert_not_called()
+        model_constructor.assert_not_called()
+        move_model.assert_not_called()
+
+    def test_codec_rejects_repo_id_without_download_or_backend_load(self) -> None:
+        dacvae_load = MagicMock()
+        dacvae_module = types.SimpleNamespace(DACVAE=types.SimpleNamespace(load=dacvae_load))
+
+        with (
+            patch.dict(sys.modules, {"dacvae": dacvae_module}),
+            patch("huggingface_hub.hf_hub_download") as hf_download,
+            patch("huggingface_hub.snapshot_download") as snapshot_download,
+            self.assertRaisesRegex(ValueError, "local file path"),
+        ):
+            DACVAECodec.load("Aratako/Semantic-DACVAE-Japanese-32dim")
+
+        dacvae_load.assert_not_called()
+        hf_download.assert_not_called()
+        snapshot_download.assert_not_called()
+
+    def test_codec_has_no_sibling_import_fallback(self) -> None:
+        codec_source = Path(DACVAECodec.load.__code__.co_filename).read_text(encoding="utf-8")
+
+        self.assertNotIn("sys.path.insert", codec_source)
+        self.assertNotIn(' / "dacvae"', codec_source)
+
+    def test_caption_vocab_mismatch_names_explicit_local_path(self) -> None:
+        caption_path = self.root / "caption-tokenizer"
+        caption_path.mkdir()
+        model_config = {
+            "text_vocab_size": 10,
+            "text_tokenizer_repo": "ignored/text",
+            "latent_dim": 4,
+            "use_caption_condition": True,
+            "caption_vocab_size": 11,
+            "caption_tokenizer_repo": "metadata/caption-repo",
+        }
+        text_tokenizer = MagicMock(vocab_size=10)
+        caption_tokenizer = MagicMock(vocab_size=12)
+
+        with (
+            patch(
+                "irodori_tts.inference_runtime._load_checkpoint_for_inference",
+                return_value=({}, model_config, None),
+            ),
+            patch(
+                "irodori_tts.inference_runtime.PretrainedTextTokenizer.from_pretrained",
+                side_effect=[text_tokenizer, caption_tokenizer],
+            ),
+            self.assertRaises(AssetManifestError) as raised,
+        ):
+            InferenceRuntime.from_key(self._runtime_key(caption_tokenizer_path=str(caption_path)))
+
+        self.assertEqual(raised.exception.code, "TOKENIZER_VOCAB_MISMATCH")
+        self.assertIn(str(caption_path), str(raised.exception))
+        self.assertNotIn("metadata/caption-repo", str(raised.exception))
 
 
 if __name__ == "__main__":
