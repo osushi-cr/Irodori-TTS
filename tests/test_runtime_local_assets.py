@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import sys
 import tempfile
 import types
@@ -52,6 +53,113 @@ class RuntimeLocalAssetsTest(unittest.TestCase):
         }
         values.update(overrides)
         return RuntimeKey(**values)
+
+    def _parse_source(self, relative_path: str) -> tuple[str, ast.Module]:
+        source = (Path(__file__).parents[1] / relative_path).read_text(encoding="utf-8")
+        return source, ast.parse(source)
+
+    def test_inference_entrypoints_use_one_explicit_asset_root_contract(self) -> None:
+        required_runtime_keywords = {
+            "checkpoint_path",
+            "text_tokenizer_path",
+            "caption_tokenizer_path",
+            "codec_path",
+            "watermark_path",
+            "model_device",
+            "model_precision",
+        }
+        for relative_path in ("infer.py", "gradio_app.py", "gradio_app_voicedesign.py"):
+            with self.subTest(entrypoint=relative_path):
+                source, tree = self._parse_source(relative_path)
+                arguments = [
+                    node
+                    for node in ast.walk(tree)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "add_argument"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                ]
+                argument_names = {argument.args[0].value for argument in arguments}
+                self.assertIn("--asset-root", argument_names)
+                asset_root_arguments = [
+                    argument for argument in arguments if argument.args[0].value == "--asset-root"
+                ]
+                self.assertEqual(len(asset_root_arguments), 1)
+                self.assertTrue(
+                    any(
+                        keyword.arg == "required"
+                        and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True
+                        for keyword in asset_root_arguments[0].keywords
+                    )
+                )
+                self.assertNotIn("--checkpoint-repo", argument_names)
+                self.assertNotIn("--hf-checkpoint", argument_names)
+                self.assertNotIn("--codec-repo", argument_names)
+                load_calls = [
+                    node
+                    for node in ast.walk(tree)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "load_inference_assets"
+                ]
+                self.assertEqual(len(load_calls), 1)
+                runtime_calls = [
+                    node
+                    for node in ast.walk(tree)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "RuntimeKey"
+                ]
+                self.assertEqual(len(runtime_calls), 1)
+                runtime_keywords = {keyword.arg for keyword in runtime_calls[0].keywords}
+                self.assertTrue(required_runtime_keywords.issubset(runtime_keywords))
+                self.assertNotIn("checkpoint", runtime_keywords)
+                self.assertNotIn("checkpoint_repo", runtime_keywords)
+                self.assertNotIn("codec_repo", runtime_keywords)
+                self.assertNotIn("hf_hub_download", source)
+
+    def test_prepare_manifest_requires_explicit_local_codec_path(self) -> None:
+        source, tree = self._parse_source("prepare_manifest.py")
+        arguments = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_argument"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ]
+        argument_names = {argument.args[0].value for argument in arguments}
+        self.assertIn("--codec-path", argument_names)
+        self.assertNotIn("--codec-repo", argument_names)
+        codec_path_argument = next(
+            argument for argument in arguments if argument.args[0].value == "--codec-path"
+        )
+        self.assertTrue(
+            any(
+                keyword.arg == "required"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value is True
+                for keyword in codec_path_argument.keywords
+            )
+        )
+        codec_load_calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "load"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "DACVAECodec"
+        ]
+        self.assertEqual(len(codec_load_calls), 1)
+        self.assertEqual(len(codec_load_calls[0].args), 1)
+        self.assertNotIn("repo_id", {keyword.arg for keyword in codec_load_calls[0].keywords})
+        self.assertIn("codec.move_to", source)
 
     def test_runtime_key_has_locked_local_path_interface(self) -> None:
         key = self._runtime_key()

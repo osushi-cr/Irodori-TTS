@@ -533,12 +533,12 @@ def _run_worker(
             ) from exc
 
     codec = DACVAECodec.load(
-        repo_id=args.codec_repo,
-        device=str(device),
+        Path(args.codec_path).expanduser(),
         deterministic_encode=bool(args.codec_deterministic_encode),
         deterministic_decode=bool(args.codec_deterministic_decode),
         normalize_db=args.normalize_db,
     )
+    codec.move_to(device=device, dtype=torch.float32)
 
     start = max(0, int(args.skip_samples))
     total: int | None = None
@@ -799,7 +799,7 @@ def main() -> None:
         "--output-manifest", required=True, help="Output JSONL path for latent manifest"
     )
     parser.add_argument("--latent-dir", required=True, help="Directory to write latent .pt files")
-    parser.add_argument("--codec-repo", default="Aratako/Semantic-DACVAE-Japanese-32dim")
+    parser.add_argument("--codec-path", required=True, help="Local DACVAE codec weights path")
     parser.add_argument(
         "--codec-deterministic-encode",
         action=argparse.BooleanOptionalAction,

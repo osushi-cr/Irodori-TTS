@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import gradio as gr
-from huggingface_hub import hf_hub_download
 
+from irodori_tts.assets import InferenceAssets, load_inference_assets
 from irodori_tts.gradio_emoji_palette import EMOJI_PALETTE_CSS, build_emoji_palette
 from irodori_tts.inference_runtime import (
     RuntimeKey,
@@ -19,26 +20,9 @@ from irodori_tts.inference_runtime import (
     list_available_runtime_precisions,
     save_wav,
 )
-from irodori_tts.speaker_inversion import is_speaker_inversion_safetensors_path
 
 MAX_GRADIO_CANDIDATES = 32
 GRADIO_AUDIO_COLS_PER_ROW = 8
-
-
-def _default_checkpoint() -> str:
-    candidates = sorted(
-        [
-            *Path(".").glob("**/checkpoint_*.pt"),
-            *(
-                path
-                for path in Path(".").glob("**/checkpoint_*.safetensors")
-                if not is_speaker_inversion_safetensors_path(path)
-            ),
-        ]
-    )
-    if not candidates:
-        return "Aratako/Irodori-TTS-500M-v3"
-    return str(candidates[-1])
 
 
 def _default_model_device() -> str:
@@ -147,32 +131,22 @@ def _resolve_speaker_embedding(
     return uploaded_path if uploaded_path is not None else raw_path
 
 
-def _resolve_checkpoint_path(raw_checkpoint: str) -> str:
-    checkpoint = str(raw_checkpoint).strip()
-    if checkpoint == "":
-        raise ValueError("checkpoint is required.")
-
-    suffix = Path(checkpoint).suffix.lower()
-    if suffix in {".pt", ".safetensors"}:
-        return checkpoint
-
-    resolved = hf_hub_download(repo_id=checkpoint, filename="model.safetensors")
-    print(f"[gradio] checkpoint: hf://{checkpoint} -> {resolved}", flush=True)
-    return str(resolved)
-
-
 def _build_runtime_key(
-    checkpoint: str,
+    assets: InferenceAssets,
     model_device: str,
     model_precision: str,
     codec_device: str,
     codec_precision: str,
 ) -> RuntimeKey:
-    checkpoint_path = _resolve_checkpoint_path(checkpoint)
     return RuntimeKey(
-        checkpoint=checkpoint_path,
+        checkpoint_path=str(assets.checkpoint_path),
+        text_tokenizer_path=str(assets.text_tokenizer_path),
+        caption_tokenizer_path=(
+            str(assets.caption_tokenizer_path) if assets.caption_tokenizer_path else None
+        ),
+        codec_path=str(assets.codec_path),
+        watermark_path=str(assets.watermark_path),
         model_device=str(model_device),
-        codec_repo="Aratako/Semantic-DACVAE-Japanese-32dim",
         model_precision=str(model_precision),
         codec_device=str(codec_device),
         codec_precision=str(codec_precision),
@@ -182,14 +156,14 @@ def _build_runtime_key(
 
 
 def _load_model(
-    checkpoint: str,
+    assets: InferenceAssets,
     model_device: str,
     model_precision: str,
     codec_device: str,
     codec_precision: str,
 ) -> str:
     runtime_key = _build_runtime_key(
-        checkpoint=checkpoint,
+        assets=assets,
         model_device=model_device,
         model_precision=model_precision,
         codec_device=codec_device,
@@ -202,7 +176,7 @@ def _load_model(
         status = "model already loaded; reused existing runtime"
     return (
         f"{status}\n"
-        f"checkpoint: {runtime_key.checkpoint}\n"
+        f"checkpoint: {runtime_key.checkpoint_path}\n"
         f"model_device: {runtime_key.model_device}\n"
         f"model_precision: {runtime_key.model_precision}\n"
         f"codec_device: {runtime_key.codec_device}\n"
@@ -211,7 +185,7 @@ def _load_model(
 
 
 def _run_generation(
-    checkpoint: str,
+    assets: InferenceAssets,
     model_device: str,
     model_precision: str,
     codec_device: str,
@@ -246,7 +220,7 @@ def _run_generation(
         print(msg, flush=True)
 
     runtime_key = _build_runtime_key(
-        checkpoint=checkpoint,
+        assets=assets,
         model_device=model_device,
         model_precision=model_precision,
         codec_device=codec_device,
@@ -384,8 +358,7 @@ def _clear_runtime_cache() -> str:
     return "cleared loaded model from memory"
 
 
-def build_ui() -> gr.Blocks:
-    default_checkpoint = _default_checkpoint()
+def build_ui(assets: InferenceAssets) -> gr.Blocks:
     default_model_device = _default_model_device()
     default_codec_device = _default_codec_device()
     device_choices = list_available_runtime_devices()
@@ -399,11 +372,6 @@ def build_ui() -> gr.Blocks:
         )
 
         with gr.Row():
-            checkpoint = gr.Textbox(
-                label="Checkpoint (.pt/.safetensors or HF repo id)",
-                value=default_checkpoint,
-                scale=4,
-            )
             model_device = gr.Dropdown(
                 label="Model Device",
                 choices=device_choices,
@@ -561,9 +529,8 @@ def build_ui() -> gr.Blocks:
         out_timing = gr.Textbox(label="Timing", lines=8)
 
         generate_btn.click(
-            _run_generation,
+            partial(_run_generation, assets),
             inputs=[
-                checkpoint,
                 model_device,
                 model_precision,
                 codec_device,
@@ -607,9 +574,8 @@ def build_ui() -> gr.Blocks:
         )
 
         load_model_btn.click(
-            _load_model,
+            partial(_load_model, assets),
             inputs=[
-                checkpoint,
                 model_device,
                 model_precision,
                 codec_device,
@@ -624,13 +590,15 @@ def build_ui() -> gr.Blocks:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Gradio app for Irodori-TTS with cached runtime.")
+    parser.add_argument("--asset-root", required=True)
     parser.add_argument("--server-name", default="127.0.0.1")
     parser.add_argument("--server-port", type=int, default=7860)
     parser.add_argument("--share", action="store_true")
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
 
-    demo = build_ui()
+    assets = load_inference_assets(args.asset_root)
+    demo = build_ui(assets)
     demo.queue(default_concurrency_limit=1)
     demo.launch(
         server_name=args.server_name,

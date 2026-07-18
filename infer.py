@@ -5,8 +5,7 @@ import argparse
 import math
 from pathlib import Path
 
-from huggingface_hub import hf_hub_download
-
+from irodori_tts.assets import load_inference_assets
 from irodori_tts.inference_runtime import (
     InferenceRuntime,
     RuntimeKey,
@@ -39,45 +38,9 @@ def _print_timings(timings: list[tuple[str, float]], total_to_decode: float) -> 
     print(f"[timing] total_to_decode: {total_to_decode:.3f} s")
 
 
-def _resolve_checkpoint_path(args: argparse.Namespace) -> str:
-    if args.checkpoint is not None:
-        checkpoint_path = Path(str(args.checkpoint)).expanduser()
-        if not checkpoint_path.is_file():
-            raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
-        print(f"[checkpoint] using local file: {checkpoint_path}", flush=True)
-        return str(checkpoint_path)
-
-    repo_id = str(args.hf_checkpoint).strip()
-    if repo_id == "":
-        raise ValueError("hf_checkpoint must be non-empty.")
-
-    checkpoint_path = hf_hub_download(
-        repo_id=repo_id,
-        filename="model.safetensors",
-    )
-    print(
-        f"[checkpoint] downloaded model.safetensors from hf://{repo_id} -> {checkpoint_path}",
-        flush=True,
-    )
-    return str(checkpoint_path)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inference for Irodori-TTS.")
-    checkpoint_group = parser.add_mutually_exclusive_group(required=True)
-    checkpoint_group.add_argument(
-        "--checkpoint",
-        default=None,
-        help="Local model checkpoint path (.pt or .safetensors).",
-    )
-    checkpoint_group.add_argument(
-        "--hf-checkpoint",
-        default=None,
-        help=(
-            "Hugging Face model repo id to download model.safetensors from "
-            "(e.g. your-org/your-model)."
-        ),
-    )
+    parser.add_argument("--asset-root", required=True)
     parser.add_argument(
         "--lora-adapter",
         default=None,
@@ -152,7 +115,6 @@ def main() -> None:
             "(default: enabled)."
         ),
     )
-    parser.add_argument("--codec-repo", default="Aratako/Semantic-DACVAE-Japanese-32dim")
     parser.add_argument(
         "--max-text-len",
         type=int,
@@ -371,13 +333,18 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    checkpoint_path = _resolve_checkpoint_path(args)
+    assets = load_inference_assets(args.asset_root)
 
     runtime = InferenceRuntime.from_key(
         RuntimeKey(
-            checkpoint=checkpoint_path,
+            checkpoint_path=str(assets.checkpoint_path),
+            text_tokenizer_path=str(assets.text_tokenizer_path),
+            caption_tokenizer_path=(
+                str(assets.caption_tokenizer_path) if assets.caption_tokenizer_path else None
+            ),
+            codec_path=str(assets.codec_path),
+            watermark_path=str(assets.watermark_path),
             model_device=str(args.model_device),
-            codec_repo=str(args.codec_repo),
             model_precision=str(args.model_precision),
             codec_device=str(args.codec_device),
             codec_precision=str(args.codec_precision),
